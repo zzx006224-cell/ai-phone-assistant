@@ -3,6 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "description": "让任何 AI 低延迟、保护隐私地操作你自己的安卓手机",
+  "license": "MIT",
   "main": "index.js",
   "engines": { "node": ">=18" },
   "scripts": { "start": "node index.js", "setup": "node setup.js", "chat": "node chat.js", "test": "node mcptest.js && node scene.js" }
