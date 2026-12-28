@@ -1,0 +1,14 @@
+# 本机设置、缓存、依赖
+local.env
+config.json
+.runtime/
+.cache/
+node_modules/
+__pycache__/
+# 旧测试与运行记录（可能带有手机屏幕内容）
+/test.py
+*.jsonl
+*.log
+*.jpg
+*.png
+game/stop

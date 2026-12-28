@@ -1,0 +1,27 @@
+// 接口测试：模拟不同的 AI 软件来连接，检查行为是否一致。node mcptest.js（需要连着手机并解锁）
+"use strict";
+const { spawn } = require("node:child_process"), fs = require("node:fs"), os = require("node:os"), path = require("node:path"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "phone-")), env = { ...process.env, PHONE_CONFIG: path.join(dir, "config.json"), PHONE_KEY: "test-key" };
+let n = 0, bad = 0; const is = (ok, name, x) => { n++; if (!ok) { bad++; console.log("失败", name, JSON.stringify(x)?.slice(0, 400)); } else console.log("通过", name); };
+const client = answer => { const p = spawn(process.execPath, [path.join(__dirname, "index.js")], { env, stdio: ["pipe", "pipe", "inherit"] }), w = new Map(); let b = "", k = 0; const c = { asked: [] };
+  p.stdout.on("data", d => { b += d; for (let i; (i = b.indexOf("\n")) >= 0;) { const m = JSON.parse(b.slice(0, i)); b = b.slice(i + 1); if (m.method === "elicitation/create") { c.asked.push(m.params.message); p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: answer }) + "\n"); } else w.get(m.id)?.(m); } });
+  c.rpc = (method, params) => new Promise(r => { w.set(++k, r); p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: k, method, params }) + "\n"); }); c.raw = s => p.stdin.write(s + "\n");
+  c.call = async (name, a) => { const r = (await c.rpc("tools/call", { name, arguments: a })).result; c.last = r; return JSON.parse(r.content[0].text[0] === "{" ? r.content[0].text : JSON.stringify({ message: r.content[0].text })); };
+  c.start = async v => { const r = await c.rpc("initialize", { protocolVersion: v, capabilities: answer ? { elicitation: {} } : {}, clientInfo: { name: "t", version: "1" } }); c.raw('{"jsonrpc":"2.0","method":"notifications/initialized"}'); return r.result; }; c.end = () => new Promise(r => { p.on("exit", r); p.stdin.end(); }); return c; };
+const S = "com.android.settings";
+(async () => {
+  const a = client(), b = client({ action: "decline" }); let r = await a.start("2024-11-05"); is(r.protocolVersion === "2024-11-05" && /phone_do/.test(r.instructions), "旧版协议", r); r = await b.start("2099-01-01"); is(/^\d{4}/.test(r.protocolVersion) && r.protocolVersion !== "2099-01-01", "不认识的版本给出支持的版本", r);
+  r = (await a.rpc("tools/list")).result.tools; is(r.length === 3 && r.every(t => t.inputSchema.type === "object" && /^[\w-]+$/.test(t.name)), "工具清单", r); is((await a.rpc("no/such")).error?.code === -32601, "不支持的方法报错"); a.raw("{坏"); is((await a.rpc("ping")).result, "坏消息之后还能用");
+  r = await a.call("phone_status", {}); is(r.ready, "手机就绪：" + (r.tell_user || r.brand + " Android " + r.android), r);
+  await a.call("phone_do", { apps: [S], steps: [{ do: "open", until: { find: "." } }, ...[1, 2, 3].map(() => ({ do: "scroll", to: "up" })), { do: "sleep", ms: 600 }] });      // 先固定到同一屏，再比较
+  const std = await a.call("phone_do", { apps: [S], steps: [{ do: "open", until: { find: "." } }, { do: "read", max: 3 }] }); is(std.ok && std.screen.length, "标准写法", std);
+  for (const [name, x] of [["应用写中文名", { apps: ["设置"], steps: [{ do: "open", until: "." }, { do: "read", max: 3 }] }], ["参数写成字符串", { apps: "设置", steps: '[{"do":"open","until":{"find":"."}},{"do":"read","max":3}]' }], ["用别的动作名", { app: S, steps: [{ action: "launch", until: "." }, { type: "look", max: 3 }] }]]) { r = await a.call("phone_do", x); is(r.ok && JSON.stringify(r.screen) === JSON.stringify(std.screen), name + "，结果相同", r); }
+  r = await a.call("phone_do", { steps: [] }); is(/缺少 apps/.test(r.message), "缺参数时说明怎么写", r); r = await a.call("phone_do", { apps: [S], steps: [{ do: "tap" }] }); is(/没写 find/.test(r.message), "步骤写错时说明哪一步", r);
+  r = await a.call("phone_find_app", { name: "设置" }); is(r.found.some(x => x.package === S), "按名字找应用", r);
+  r = await a.call("phone_do", { apps: ["com.android.mms"], steps: [{ do: "read" }], sensitive: "com.android.mms" }); is(r.stop === "private" && /config\.json/.test(r.hint), "AI 自己说同意也读不了短信", r);
+  r = await b.call("phone_do", { apps: ["com.android.mms"], steps: [{ do: "read" }] }); is(r.stop === "private" && b.asked.length === 1 && /没有同意/.test(r.hint), "弹窗问用户，拒绝就不读", { r, asked: b.asked });
+  const p = await Promise.all([a.call("phone_do", { apps: [S], steps: [{ do: "sleep", ms: 300 }] }), a.call("phone_do", { apps: [S], steps: [{ do: "read", max: 1 }] })]); is(p.every(x => x.ok), "同时来两个任务会排队", p); await a.end(); await b.end();
+  const h = spawn(process.execPath, [path.join(__dirname, "index.js"), "--http", "8791"], { env, stdio: "ignore" }), post = (hd, m) => fetch("http://127.0.0.1:8791/mcp", { method: "POST", headers: { "Content-Type": "application/json", ...hd }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...m }) }); await new Promise(k => setTimeout(k, 1500));
+  is((await post({}, { method: "tools/list" })).status === 401, "网络方式：没有密钥进不来"); is((await post({ Authorization: "Bearer test-key", Origin: "https://evil.example" }, { method: "tools/list" })).status === 403, "网络方式：别的网站进不来");
+  r = await (await post({ Authorization: "Bearer test-key" }, { method: "tools/call", params: { name: "phone_do", arguments: { apps: [S], steps: [{ do: "open", until: "." }, { do: "read", max: 3 }] } } })).json(); is(JSON.stringify(JSON.parse(r.result.content[0].text).screen) === JSON.stringify(std.screen), "网络方式结果相同", r); h.kill();
+  fs.rmSync(dir, { recursive: true, force: true }); console.log(bad ? `有失败 ${bad}/${n}` : `全部通过 ${n}`); process.exit(bad ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });
